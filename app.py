@@ -1,0 +1,320 @@
+import os
+from datetime import datetime
+import html
+
+import google.generativeai as genai
+from openai import OpenAI
+import requests
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from dotenv import load_dotenv
+load_dotenv()
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], 
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==========================
+# PROMPTS CONSOLIDADOS
+# ==========================
+PROMPTS = {
+    "01_threat_modeling_geral.md": """
+Atue como um analista sênior de segurança. Com base na arquitetura e nos arquivos do projeto
+(`server/`, `routes/`, `middleware/`, `services/`, `scripts/`, `public/`, configurações e dependências),
+identifique ameaças relevantes ao backend. Considere:
+– exposição de endpoints;
+– falhas de autenticação/autorização;
+– validação insuficiente de entradas;
+– manipulação inadequada de tokens e headers;
+– abuso lógico;
+– ataques contra infraestrutura e scripts de deploy;
+– riscos de supply-chain com dependências;
+– superfícies de ataque internas e externas.
+Liste, categorize e diferencie todas as ameaças aplicáveis.
+""",
+
+    "02_threat_modeling_deploy_dependencias.md": """
+Analise os scripts de build/deploy (`scripts/`) e as dependências declaradas em `package.json`.
+Identifique riscos relacionados a:
+– permissões inseguras;
+– injeção via variáveis de ambiente;
+– execução remota não intencional;
+– dependências vulneráveis ou maliciosas;
+– bibliotecas com histórico de supply-chain attacks;
+– abuso de scripts NPM.
+Liste ameaças organizadas por categoria e impacto esperado.
+""",
+
+    "03_analise_tecnica_endpoints.md": """
+Analise a implementação das rotas (`routes.ts`) e do servidor (`server.ts`). Para cada endpoint, descreva:
+– parâmetros aceitos e origem do input;
+– validações e sanitizações existentes ou ausentes;
+– checagens de autenticação/autorização;
+– possíveis bypasses ou manipulações maliciosas;
+– cadeia de ataque passo a passo caso a ameaça seja explorada.
+Referencie funções, módulos e, se possível, trechos específicos do código.
+""",
+
+    "04_auditoria_middlewares.md": """
+Examine detalhadamente os middlewares (`authMiddleware`, `errorHandler`, `rateLimit`). Para cada um:
+– identifique potenciais bypasses e inconsistências;
+– avalie manipulação de headers, IP spoofing, limites de requisição e comportamento em condições extremas;
+– descreva causas raiz e comportamentos perigosos;
+– explique como um atacante poderia explorar esses aspectos para violar segurança.
+Use terminologia adequada de segurança e análise de fluxo.
+""",
+
+    "05_auditoria_servicos.md": """
+Analise os serviços em `services/` (`dataService`, `securityMonitor`, `tableDataProcessor`). Avalie:
+– como os dados são manipulados;
+– riscos de parsing inseguro, race conditions, problemas de tipos (ex.: integer issues);
+– pontos em que payloads maliciosos podem alterar o fluxo da aplicação;
+– efeitos no comportamento do sistema e no consumo de recursos;
+– potencial para execução de lógica inesperada ou abuso de funcionalidades.
+Descreva ataques possíveis e caminhos de exploração realistas.
+""",
+
+    "06_classificacao_frameworks.md": """
+Classifique cada ameaça identificada usando:
+– OWASP Top 10 (A01–A10);
+– MITRE ATT&CK (técnicas e sub-técnicas aplicáveis);
+– Matriz CIA (Confidencialidade, Integridade, Disponibilidade).
+Para cada risco, atribua severidade, probabilidade e impacto operacional/regulatório, explicando o racional técnico
+com base no comportamento real do sistema e em boas práticas de segurança.
+""",
+
+    "07_impacto_regulatorio.md": """
+Avalie o impacto das ameaças sob a perspectiva de:
+– LGPD e GDPR;
+– exposição, vazamento ou alteração de dados processados;
+– comprometimento de logs, mecanismos de monitoramento e trilhas de auditoria;
+– indisponibilidade do serviço e efeitos colaterais em usuários e integrações.
+Defina implicações regulatórias, operacionais e de compliance de cada ameaça relevante.
+""",
+
+    "08_recomendacoes_controles.md": """
+Proponha recomendações de mitigação específicas e priorizadas conforme OWASP ASVS, NIST 800-53 e CIS Controls,
+abrangendo:
+– camada de aplicação e APIs;
+– middlewares e serviços internos;
+– scripts de deploy, pipelines e gestão de dependências;
+– arquitetura, segregação de responsabilidades e redução da superfície de ataque.
+Classifique cada controle como preventivo, detectivo ou corretivo e descreva como implementá-lo no contexto do código,
+incluindo trade-offs e limitações.
+""",
+
+    "09_estabilidade_consistencia.md": """
+Reavalie a análise das dimensões D1–D4 considerando:
+– estabilidade estrutural e semântica das respostas;
+– coerência entre ameaças, riscos e controles propostos;
+– reprodutibilidade sob diferentes execuções ou pequenas variações de contexto;
+– variações aceitáveis versus inconsistências críticas.
+Aponte divergências, explique causas prováveis (ex.: ambiguidade do código, falta de contexto, aleatoriedade do modelo)
+e sugira ajustes para melhorar a estabilidade do modelo analítico e da abordagem de auditoria.
+"""
+}
+
+
+# ==========================
+# CHAMADAS PARA CADA LLM
+# ==========================
+def call_gemini(prompt: str) -> str:
+    key = os.getenv("GEMINI_API_KEY")
+    model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-pro")
+    if not key:
+        return "GEMINI NÃO CONFIGURADO"
+
+    genai.configure(api_key=key)
+    model = genai.GenerativeModel(model_name)
+    response = model.generate_content(
+        "Você é um analista sênior de segurança da informação.\n\n" + prompt
+    )
+    return response.text or ""
+
+
+def call_chatgpt(prompt: str) -> str:
+    key = os.getenv("OPENAI_API_KEY")
+    model = os.getenv("OPENAI_MODEL", "gpt-4.1")
+    if not key:
+        return "CHATGPT NÃO CONFIGURADO"
+
+    client = OpenAI(api_key=key)
+    response = client.chat.completions.create(
+        model=model,
+        temperature=0.2,
+        messages=[
+            {"role": "system", "content": "Você é um analista sênior de segurança da informação."},
+            {"role": "user", "content": prompt},
+        ],
+    )
+    return response.choices[0].message["content"]
+
+
+def call_deepseek(prompt: str) -> str:
+    key = os.getenv("DEEPSEEK_API_KEY")
+    model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    if not key:
+        return "DEEPSEEK NÃO CONFIGURADO"
+
+    url = "https://api.deepseek.com/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {key}"}
+    json_data = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "Você é um analista sênior de segurança da informação."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.2,
+    }
+    res = requests.post(url, headers=headers, json=json_data)
+    res.raise_for_status()
+    data = res.json()
+    return data["choices"][0]["message"]["content"]
+
+
+PROVIDERS = {
+    "gemini": call_gemini,
+    "chatgpt": call_chatgpt,
+    "deepseek": call_deepseek,
+}
+
+
+# ==========================
+# DASHBOARD & COMPARAÇÃO
+# ==========================
+def build_html_dashboard(root_dir: str, results: dict) -> str:
+    providers = list(results.keys())
+    prompts = list(PROMPTS.keys())
+
+    html_parts = []
+    html_parts.append("<html><head><meta charset='utf-8'><title>Dashboard Auditoria Multi-LLM</title></head><body>")
+    html_parts.append("<h1>Dashboard de Auditoria de Segurança Multi-LLM</h1>")
+    html_parts.append(f"<p>Diretório base: <code>{html.escape(root_dir)}</code></p>")
+
+    html_parts.append("<h2>Visão Geral</h2>")
+    html_parts.append("<table border='1' cellspacing='0' cellpadding='4'>")
+    html_parts.append("<tr><th>Prompt</th>" + "".join(f"<th>{p}</th>" for p in providers) + "</tr>")
+
+    for fname in prompts:
+        row = [f"<td>{html.escape(fname)}</td>"]
+        for prov in providers:
+            ok = "OK" if fname in results.get(prov, {}) else "—"
+            row.append(f"<td>{ok}</td>")
+        html_parts.append("<tr>" + "".join(row) + "</tr>")
+
+    html_parts.append("</table>")
+    html_parts.append("<h2>Detalhes por Prompt</h2>")
+
+    for fname in prompts:
+        html_parts.append(f"<h3>{html.escape(fname)}</h3>")
+        html_parts.append("<details><summary>Ver respostas das LLMs</summary>")
+        for prov in providers:
+            content = results.get(prov, {}).get(fname, "")
+            html_parts.append(f"<h4>{prov}</h4>")
+            html_parts.append("<pre style='white-space: pre-wrap; border:1px solid #ccc; padding:8px;'>")
+            html_parts.append(html.escape(content))
+            html_parts.append("</pre>")
+        html_parts.append("</details>")
+
+    html_parts.append("</body></html>")
+    return "\n".join(html_parts)
+
+
+def build_markdown_comparison(results: dict) -> str:
+    providers = list(results.keys())
+    prompts = list(PROMPTS.keys())
+
+    lines = []
+    lines.append("# Comparação entre LLMs por Prompt\n")
+
+    for fname in prompts:
+        lines.append(f"## {fname}\n")
+        for prov in providers:
+            content = results.get(prov, {}).get(fname, "")
+            lines.append(f"### {prov}\n")
+            lines.append("```markdown")
+            lines.append(content)
+            lines.append("```")
+            lines.append("")
+        lines.append("---\n")
+
+    return "\n".join(lines)
+
+
+class AuditRequest(BaseModel):
+    # futuro: filtros, rodar só em 1 LLM etc.
+    pass
+
+
+@app.post("/run")
+def run_audit(req: AuditRequest):
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    root = f"./audit_{timestamp}"
+    os.makedirs(root, exist_ok=True)
+
+    results = {}
+
+    configured_providers = []
+    if os.getenv("GEMINI_API_KEY"):
+        configured_providers.append("gemini")
+    if os.getenv("OPENAI_API_KEY"):
+        configured_providers.append("chatgpt")
+    if os.getenv("DEEPSEEK_API_KEY"):
+        configured_providers.append("deepseek")
+
+    if not configured_providers:
+        return {
+            "message": "Nenhuma LLM configurada. Defina GEMINI_API_KEY, OPENAI_API_KEY ou DEEPSEEK_API_KEY.",
+            "output_directory": root,
+        }
+
+    for provider_name in configured_providers:
+        func = PROVIDERS[provider_name]
+        provider_dir = os.path.join(root, provider_name)
+        os.makedirs(provider_dir, exist_ok=True)
+        results[provider_name] = {}
+
+        for filename, prompt in PROMPTS.items():
+            try:
+                content = func(prompt)
+            except Exception as e:
+                content = f"ERRO AO CHAMAR {provider_name}: {e}"
+            results[provider_name][filename] = content
+
+            with open(os.path.join(provider_dir, filename), "w", encoding="utf-8") as f:
+                f.write(content)
+
+    comparison_md = build_markdown_comparison(results)
+    comp_path = os.path.join(root, "COMPARACAO_LLMs.md")
+    with open(comp_path, "w", encoding="utf-8") as f:
+        f.write(comparison_md)
+
+    dashboard_html = build_html_dashboard(root, results)
+    dashboard_path = os.path.join(root, "dashboard.html")
+    with open(dashboard_path, "w", encoding="utf-8") as f:
+        f.write(dashboard_html)
+
+    with open(os.path.join(root, "RELATORIO_FINAL.md"), "w", encoding="utf-8") as f:
+        f.write("# Relatório Final de Auditoria Multi-LLM\n\n")
+        f.write(f"Diretório base: `{root}`\n\n")
+        f.write("## Provedores utilizados:\n")
+        for p in configured_providers:
+            f.write(f"- {p}\n")
+        f.write("\n## Arquivos principais gerados:\n")
+        f.write("- COMPARACAO_LLMs.md\n")
+        f.write("- dashboard.html\n")
+
+    return {
+        "message": "Auditoria executada com sucesso.",
+        "output_directory": root,
+        "providers_used": configured_providers,
+        "comparison_markdown": "COMPARACAO_LLMs.md",
+        "dashboard_html": "dashboard.html",
+    }

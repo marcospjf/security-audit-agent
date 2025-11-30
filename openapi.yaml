@@ -1,0 +1,53 @@
+openapi: 3.1.0
+info:
+  title: Security Audit Backend API
+  version: "1.0.0"
+
+servers:
+  - url: https://security-audit-agent.onrender.com
+
+paths:
+  /run:
+    post:
+      operationId: run_audit
+      summary: Executa auditoria multi-LLM
+      description: |
+        Chama o backend hospedado no Render para rodar auditoria completa 
+        usando Gemini, ChatGPT e DeepSeek. 
+        Retorna diretório da auditoria, arquivos gerados e status.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dummy:
+                  type: string
+                  description: Campo opcional (não utilizado pelo servidor)
+              additionalProperties: true
+      responses:
+        "200":
+          description: Resultado consolidado da auditoria multi-LLM
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    description: Mensagem de status retornada pelo backend
+                  output_directory:
+                    type: string
+                    description: Caminho do diretório onde a auditoria foi salva
+                  providers_used:
+                    type: array
+                    items:
+                      type: string
+                    description: Lista de LLMs que participaram da auditoria
+                  comparison_markdown:
+                    type: string
+                    description: Nome do arquivo de comparação gerado
+                  dashboard_html:
+                    type: string
+                    description: Nome do arquivo de dashboard HTML gerado
