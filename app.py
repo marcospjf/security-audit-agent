@@ -302,62 +302,66 @@ PROVIDERS = {
 # DASHBOARD & COMPARAÇÃO
 # ==========================
 def build_html_dashboard(root_dir: str, results: dict) -> str:
+    """
+    Gera um dashboard HTML com as respostas de cada LLM e
+    adiciona links para as comparações individuais por prompt.
+    """
     providers = list(results.keys())
     prompts = list(PROMPTS.keys())
 
-    html_parts = []
-    html_parts.append("<html><head><meta charset='utf-8'><title>Dashboard Auditoria Multi-LLM</title></head><body>")
-    html_parts.append("<h1>Dashboard de Auditoria de Segurança Multi-LLM</h1>")
-    html_parts.append(f"<p>Diretório base: <code>{html.escape(root_dir)}</code></p>")
+    html = [
+        "<html><head>",
+        "<meta charset='utf-8'/>",
+        "<style>",
+        "body { font-family: Arial, sans-serif; padding: 20px; }",
+        "h1, h2, h3 { color: #333; }",
+        "code, pre { background: #f4f4f4; padding: 10px; border-radius: 6px; display: block; white-space: pre-wrap; }",
+        "a { color: #0366d6; text-decoration: none; }",
+        "a:hover { text-decoration: underline; }",
+        "</style>",
+        "</head><body>",
+        "<h1>Dashboard da Auditoria de Segurança</h1>",
+        "<p>Resultados consolidados das 3 LLMs: Gemini, ChatGPT e DeepSeek.</p>",
+        "<hr/>",
+    ]
 
-    html_parts.append("<h2>Visão Geral</h2>")
-    html_parts.append("<table border='1' cellspacing='0' cellpadding='4'>")
-    html_parts.append("<tr><th>Prompt</th>" + "".join(f"<th>{p}</th>" for p in providers) + "</tr>")
+    # -----------------------------
+    # 🔥 NOVA SEÇÃO — Comparações Individuais por Prompt
+    # -----------------------------
+    comp_dir = os.path.join(root_dir, "comparacao_por_prompt")
+    if os.path.exists(comp_dir):
+        html.append("<h2>📌 Comparações Individuais por Prompt</h2>")
+        html.append("<ul>")
+        for fname in sorted(os.listdir(comp_dir)):
+            url = f"./comparacao_por_prompt/{fname}"
+            html.append(f"<li><a href='{url}'>{fname}</a></li>")
+        html.append("</ul>")
+        html.append("<hr/>")
 
-    for fname in prompts:
-        row = [f"<td>{html.escape(fname)}</td>"]
-        for prov in providers:
-            ok = "OK" if fname in results.get(prov, {}) else "—"
-            row.append(f"<td>{ok}</td>")
-        html_parts.append("<tr>" + "".join(row) + "</tr>")
+    # -----------------------------
+    # Seção: Comparação Global
+    # -----------------------------
+    global_comp = os.path.join(root_dir, "COMPARACAO_LLMs.md")
+    if os.path.exists(global_comp):
+        html.append("<h2>📌 Comparação Global entre LLMs</h2>")
+        html.append(f"<p><a href='./COMPARACAO_LLMs.md'>Abrir arquivo completo</a></p>")
+        html.append("<hr/>")
 
-    html_parts.append("</table>")
-    html_parts.append("<h2>Detalhes por Prompt</h2>")
+    # -----------------------------
+    # Seção: Respostas por LLM
+    # -----------------------------
+    html.append("<h2>📌 Respostas por LLM</h2>")
+    for provider in providers:
+        html.append(f"<h3>{provider}</h3>")
+        html.append("<ul>")
+        for fname in prompts:
+            url = f"./{provider}/{fname}"
+            html.append(f"<li><a href='{url}'>{fname}</a></li>")
+        html.append("</ul>")
+    html.append("<hr/>")
 
-    for fname in prompts:
-        html_parts.append(f"<h3>{html.escape(fname)}</h3>")
-        html_parts.append("<details><summary>Ver respostas das LLMs</summary>")
-        for prov in providers:
-            content = results.get(prov, {}).get(fname, "")
-            html_parts.append(f"<h4>{prov}</h4>")
-            html_parts.append("<pre style='white-space: pre-wrap; border:1px solid #ccc; padding:8px;'>")
-            html_parts.append(html.escape(content))
-            html_parts.append("</pre>")
-        html_parts.append("</details>")
-
-    html_parts.append("</body></html>")
-    return "\n".join(html_parts)
-
-
-def build_markdown_comparison(results: dict) -> str:
-    providers = list(results.keys())
-    prompts = list(PROMPTS.keys())
-
-    lines = []
-    lines.append("# Comparação entre LLMs por Prompt\n")
-
-    for fname in prompts:
-        lines.append(f"## {fname}\n")
-        for prov in providers:
-            content = results.get(prov, {}).get(fname, "")
-            lines.append(f"### {prov}\n")
-            lines.append("```markdown")
-            lines.append(content)
-            lines.append("```")
-            lines.append("")
-        lines.append("---\n")
-
-    return "\n".join(lines)
+    html.append("</body></html>")
+    return "\n".join(html)
 
 
 class AuditRequest(BaseModel):
@@ -407,6 +411,8 @@ def run_audit(req: AuditRequest):
     comp_path = os.path.join(root, "COMPARACAO_LLMs.md")
     with open(comp_path, "w", encoding="utf-8") as f:
         f.write(comparison_md)
+
+    build_per_prompt_comparisons(root, results)
 
     dashboard_html = build_html_dashboard(root, results)
     dashboard_path = os.path.join(root, "dashboard.html")
