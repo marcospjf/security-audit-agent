@@ -12,6 +12,118 @@ from dotenv import load_dotenv
 load_dotenv()
 app = FastAPI()
 
+from fastapi.responses import FileResponse, HTMLResponse
+import glob
+
+from fastapi.responses import FileResponse
+import shutil
+import tempfile
+
+
+@app.get("/download/{audit_id}.zip")
+def download_audit_zip(audit_id: str):
+    """
+    Gera e retorna um arquivo ZIP contendo todos os arquivos da auditoria.
+    O ZIP é criado temporariamente e apagado automaticamente.
+    """
+    audit_folder = f"./{audit_id}"
+
+    if not os.path.exists(audit_folder):
+        return {"error": f"A pasta da auditoria '{audit_id}' não existe."}
+
+    # Cria diretório temporário
+    temp_dir = tempfile.mkdtemp()
+
+    # Caminho final do ZIP temporário
+    zip_path = os.path.join(temp_dir, f"{audit_id}.zip")
+
+    # Compacta a pasta da auditoria toda
+    shutil.make_archive(
+        base_name=zip_path.replace(".zip", ""),
+        format="zip",
+        root_dir=".",
+        base_dir=audit_id
+    )
+
+    # Retorna o arquivo ZIP como download
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=f"{audit_id}.zip"
+    )
+
+def get_latest_audit():
+    """Retorna o ID da auditoria mais recente."""
+    audits = sorted(
+        [d for d in os.listdir(".") if d.startswith("audit_")],
+        reverse=True
+    )
+    return audits[0] if audits else None
+
+
+@app.get("/audit", response_class=HTMLResponse)
+def list_audits():
+    """Lista todas as auditorias disponíveis com links navegáveis."""
+    audits = sorted(
+        [d for d in os.listdir(".") if d.startswith("audit_")],
+        reverse=True
+    )
+
+    html = "<h2>Auditorias Disponíveis</h2><ul>"
+    for a in audits:
+        html += f'<li><a href="/audit/{a}">{a}</a></li>'
+    html += "</ul>"
+
+    return html
+
+
+@app.get("/audit/{audit_id}", response_class=HTMLResponse)
+def list_files(audit_id: str):
+    """Lista arquivos dentro de uma auditoria específica."""
+    folder = f"./{audit_id}"
+    if not os.path.exists(folder):
+        return f"<h3>Auditoria não encontrada: {audit_id}</h3>"
+
+    files = os.listdir(folder)
+    html = f"<h2>Arquivos da auditoria {audit_id}</h2><ul>"
+
+    for f in files:
+        html += f'<li><a href="/audit/{audit_id}/{f}">{f}</a></li>'
+
+    html += "</ul>"
+    return html
+
+
+@app.get("/audit/{audit_id}/{filename}")
+def serve_file(audit_id: str, filename: str):
+    """Serve arquivo individual."""
+    file_path = f"./{audit_id}/{filename}"
+    if not os.path.exists(file_path):
+        return {"error": "Arquivo não encontrado", "path": file_path}
+    return FileResponse(file_path)
+
+
+@app.get("/dashboard/latest")
+def serve_latest_dashboard():
+    """Serve o dashboard da auditoria mais recente."""
+    audit = get_latest_audit()
+    if not audit:
+        return {"error": "Nenhuma auditoria encontrada"}
+
+    file_path = f"./{audit}/dashboard.html"
+    return FileResponse(file_path)
+
+
+@app.get("/comparison/latest")
+def serve_latest_comparison():
+    """Serve a comparação de LLMs da auditoria mais recente."""
+    audit = get_latest_audit()
+    if not audit:
+        return {"error": "Nenhuma auditoria encontrada"}
+
+    file_path = f"./{audit}/COMPARACAO_LLMs.md"
+    return FileResponse(file_path)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"], 
